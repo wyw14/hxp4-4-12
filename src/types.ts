@@ -49,3 +49,15 @@ export interface KnobState {
   startY: number;
   startValue: number;
 }
+
+export interface ChannelCard {
+  id: string;
+  signalId: string;
+  name: string;
+  description: string;
+  discoveredAt: number;
+  vhf: number;
+  uhf: number;
+  antenna: number;
+  strength: number;
+}

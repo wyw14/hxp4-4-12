@@ -8,7 +8,7 @@ import {
   lerp,
   type SignalMatch
 } from './signal';
-import type { Signal, SignalsData, TunerState, WeatherOffset } from './types';
+import type { Signal, SignalsData, TunerState, WeatherOffset, ChannelCard } from './types';
 
 class Game {
   private renderer: CRTRenderer | null = null;
@@ -31,6 +31,8 @@ class Game {
   private signalOverlayActive: boolean = false;
   private binaryStream: string = '';
   private binaryTimer: number = 0;
+  private channelCards: ChannelCard[] = [];
+  private activeCardId: string | null = null;
 
   private elements: {
     signalFill: HTMLElement;
@@ -40,6 +42,8 @@ class Game {
     binaryStream: HTMLElement;
     foundCount: HTMLElement;
     audioToggle: HTMLButtonElement;
+    pinButton: HTMLButtonElement;
+    cardsContainer: HTMLElement;
   };
 
   constructor() {
@@ -61,7 +65,9 @@ class Game {
       signalDescription: get('signalOverlay').querySelector('.signal-description') as HTMLElement,
       binaryStream: get('signalOverlay').querySelector('.binary-stream') as HTMLElement,
       foundCount: get('foundCount'),
-      audioToggle: get('audioToggle') as HTMLButtonElement
+      audioToggle: get('audioToggle') as HTMLButtonElement,
+      pinButton: get('pinButton') as HTMLButtonElement,
+      cardsContainer: get('cardsContainer')
     };
   }
 
@@ -119,6 +125,12 @@ class Game {
       this.elements.audioToggle.classList.toggle('active', enabled);
     });
 
+    this.elements.pinButton.addEventListener('click', () => {
+      this.togglePinCurrentChannel();
+    });
+
+    this.renderChannelCards();
+
     window.addEventListener('resize', () => {
       this.renderer?.resize();
     });
@@ -167,19 +179,25 @@ class Game {
     if (shouldShowOverlay !== this.signalOverlayActive) {
       this.signalOverlayActive = shouldShowOverlay;
       this.elements.signalOverlay.classList.toggle('active', shouldShowOverlay);
+    }
 
-      if (shouldShowOverlay && this.currentMatch.signal) {
-        const signal = this.currentMatch.signal;
-        this.elements.signalName.textContent = signal.name;
-        this.elements.signalDescription.textContent = signal.description;
-        this.binaryStream = signal.fragmentPath;
+    if (shouldShowOverlay && this.currentMatch.signal) {
+      const signal = this.currentMatch.signal;
+      this.elements.signalName.textContent = signal.name;
+      this.elements.signalDescription.textContent = signal.description;
+      this.binaryStream = signal.fragmentPath;
 
-        if (!this.foundSignals.has(signal.id)) {
-          this.foundSignals.add(signal.id);
-          this.elements.foundCount.textContent = `Signals found: ${this.foundSignals.size} / ${this.signals.length}`;
-        }
+      const isPinned = this.channelCards.some(c => c.signalId === signal.id);
+      this.elements.pinButton.classList.toggle('pinned', isPinned);
+      this.elements.pinButton.textContent = isPinned ? '📌 PINNED' : '📌 PIN';
+
+      if (!this.foundSignals.has(signal.id)) {
+        this.foundSignals.add(signal.id);
+        this.elements.foundCount.textContent = `Signals found: ${this.foundSignals.size} / ${this.signals.length}`;
       }
     }
+
+    this.updateActiveCardHighlight();
 
     this.binaryTimer += 1;
     if (this.binaryTimer > 3 && this.signalOverlayActive) {
@@ -230,6 +248,179 @@ class Game {
     }
 
     requestAnimationFrame(() => this.animate());
+  }
+
+  private togglePinCurrentChannel(): void {
+    if (!this.currentMatch.signal || this.smoothedStrength <= 0.7) {
+      return;
+    }
+
+    const signal = this.currentMatch.signal;
+    const existingIndex = this.channelCards.findIndex(c => c.signalId === signal.id);
+
+    if (existingIndex >= 0) {
+      this.channelCards.splice(existingIndex, 1);
+    } else {
+      const card: ChannelCard = {
+        id: `card_${Date.now()}`,
+        signalId: signal.id,
+        name: signal.name,
+        description: signal.description,
+        discoveredAt: Date.now(),
+        vhf: this.tuner.vhf,
+        uhf: this.tuner.uhf,
+        antenna: this.tuner.antenna,
+        strength: this.smoothedStrength
+      };
+      this.channelCards.push(card);
+    }
+
+    this.renderChannelCards();
+  }
+
+  private unpinChannel(cardId: string): void {
+    this.channelCards = this.channelCards.filter(c => c.id !== cardId);
+    if (this.activeCardId === cardId) {
+      this.activeCardId = null;
+    }
+    this.renderChannelCards();
+  }
+
+  private applyCardParams(card: ChannelCard): void {
+    this.activeCardId = card.id;
+    this.tuner.vhf = card.vhf;
+    this.tuner.uhf = card.uhf;
+    this.tuner.antenna = card.antenna;
+    if (this.knobController) {
+      this.knobController.setValue('vhf', card.vhf);
+      this.knobController.setValue('uhf', card.uhf);
+      this.knobController.setValue('antenna', card.antenna);
+    }
+  }
+
+  private updateActiveCardHighlight(): void {
+    if (!this.currentMatch.signal) {
+      if (this.activeCardId !== null) {
+        this.activeCardId = null;
+        const cards = this.elements.cardsContainer.querySelectorAll('.channel-card');
+        cards.forEach(el => el.classList.remove('active'));
+      }
+      return;
+    }
+
+    const matchingCard = this.channelCards.find(c => c.signalId === this.currentMatch.signal!.id);
+    const newActiveId = matchingCard ? matchingCard.id : null;
+    
+    if (newActiveId !== this.activeCardId) {
+      this.activeCardId = newActiveId;
+      const cards = this.elements.cardsContainer.querySelectorAll('.channel-card');
+      cards.forEach(el => {
+        el.classList.toggle('active', el.getAttribute('data-card-id') === newActiveId);
+      });
+    }
+  }
+
+  private formatTime(timestamp: number): string {
+    const date = new Date(timestamp);
+    const hours = date.getHours().toString().padStart(2, '0');
+    const minutes = date.getMinutes().toString().padStart(2, '0');
+    const seconds = date.getSeconds().toString().padStart(2, '0');
+    return `${hours}:${minutes}:${seconds}`;
+  }
+
+  private renderChannelCards(): void {
+    this.elements.cardsContainer.innerHTML = '';
+
+    if (this.channelCards.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-cards';
+      empty.textContent = 'Tune to a signal\nand click 📌 PIN\nto save this channel';
+      empty.style.whiteSpace = 'pre-line';
+      this.elements.cardsContainer.appendChild(empty);
+      return;
+    }
+
+    for (const card of this.channelCards) {
+      const cardEl = this.createCardElement(card);
+      this.elements.cardsContainer.appendChild(cardEl);
+    }
+  }
+
+  private createCardElement(card: ChannelCard): HTMLElement {
+    const el = document.createElement('div');
+    el.className = 'channel-card';
+    el.setAttribute('data-card-id', card.id);
+    if (this.activeCardId === card.id) {
+      el.classList.add('active');
+    }
+
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'channel-card-remove';
+    removeBtn.textContent = '×';
+    removeBtn.title = 'Remove';
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.unpinChannel(card.id);
+    });
+    el.appendChild(removeBtn);
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'channel-card-name';
+    nameEl.textContent = card.name;
+    el.appendChild(nameEl);
+
+    const descEl = document.createElement('div');
+    descEl.className = 'channel-card-description';
+    descEl.textContent = card.description;
+    el.appendChild(descEl);
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'channel-card-meta';
+
+    const timeEl = document.createElement('span');
+    timeEl.className = 'channel-card-time';
+    timeEl.textContent = `🕒 ${this.formatTime(card.discoveredAt)}`;
+    metaEl.appendChild(timeEl);
+
+    const strengthEl = document.createElement('span');
+    strengthEl.className = 'channel-card-strength';
+    const strengthBar = document.createElement('div');
+    strengthBar.className = 'channel-card-strength-bar';
+    const strengthFill = document.createElement('div');
+    strengthFill.className = 'channel-card-strength-fill';
+    strengthFill.style.width = `${(card.strength * 100).toFixed(0)}%`;
+    strengthBar.appendChild(strengthFill);
+    strengthEl.appendChild(strengthBar);
+    strengthEl.insertAdjacentText('beforeend', `${(card.strength * 100).toFixed(0)}%`);
+    metaEl.appendChild(strengthEl);
+
+    el.appendChild(metaEl);
+
+    const paramsEl = document.createElement('div');
+    paramsEl.className = 'channel-card-params';
+
+    const vhfParam = document.createElement('div');
+    vhfParam.className = 'channel-card-param';
+    vhfParam.innerHTML = `<span class="channel-card-param-label">VHF</span>${Math.round(card.vhf).toString().padStart(3, '0')}`;
+    paramsEl.appendChild(vhfParam);
+
+    const uhfParam = document.createElement('div');
+    uhfParam.className = 'channel-card-param';
+    uhfParam.innerHTML = `<span class="channel-card-param-label">UHF</span>${Math.round(card.uhf).toString().padStart(3, '0')}`;
+    paramsEl.appendChild(uhfParam);
+
+    const antParam = document.createElement('div');
+    antParam.className = 'channel-card-param';
+    antParam.innerHTML = `<span class="channel-card-param-label">ANT</span>${Math.round(card.antenna)}°`;
+    paramsEl.appendChild(antParam);
+
+    el.appendChild(paramsEl);
+
+    el.addEventListener('click', () => {
+      this.applyCardParams(card);
+    });
+
+    return el;
   }
 }
 

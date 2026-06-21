@@ -8,6 +8,10 @@
 </head>
 <body>
   <div id="app">
+    <div id="channelCards" class="channel-cards">
+      <div class="channel-cards-header">Pinned Channels</div>
+      <div id="cardsContainer" class="cards-container"></div>
+    </div>
     <div class="tv-frame">
       <div class="tv-screen-container">
         <canvas id="glCanvas"></canvas>
@@ -17,6 +21,7 @@
           <div class="signal-name"></div>
           <div class="signal-description"></div>
           <div class="binary-stream"></div>
+          <button id="pinButton" class="pin-button" title="Pin channel">📌 PIN</button>
         </div>
       </div>
       
